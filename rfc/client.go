@@ -65,6 +65,12 @@ type Destination struct {
 	// CALL FUNCTION … DESTINATION 'BACK') by function-module name. Leave nil if
 	// the destination is never expected to call back.
 	Callbacks map[string]CallbackFunc
+	// LogonGuard, when set, runs around every logon of the pool: the one Open
+	// makes, and each one the pool makes later to replace a dead session. It
+	// calls logon and returns its error, or returns an error of its own without
+	// calling it, and then nothing is dialled. A caller uses it to stop after a
+	// refused password, before SAP locks the account. It may run concurrently.
+	LogonGuard func(logon func() error) error
 }
 
 // Client is a pooled, authenticated connection to one Destination. It is safe
@@ -124,6 +130,16 @@ func Open(ctx context.Context, d Destination) (*Client, error) {
 			return nil, logonError(err)
 		}
 		return lifecycle.Wrap(sess), nil
+	}
+	if d.LogonGuard != nil {
+		logon := openSession
+		openSession = func(ctx context.Context) (sess *lifecycle.Managed, err error) {
+			err = d.LogonGuard(func() error {
+				sess, err = logon(ctx)
+				return err
+			})
+			return sess, err
+		}
 	}
 
 	p, err := lifecycle.NewPool(lifecycle.PoolOptions{

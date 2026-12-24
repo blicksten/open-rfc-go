@@ -7,12 +7,18 @@ against the live A4H test system (SAP_BASIS 793). Detailed wire findings live in
 
 ## Unreleased
 
+- `rfc.Destination.LogonGuard`: a function that runs around every logon,
+  including the ones the pool makes by itself when a session has died. A caller
+  can stop after a refused password instead of sending it again with each call
+  until SAP locks the account.
+
 - `rfc.LogonError`: a logon that SAP answered without logging on is a typed
   error with SAP's message class, type, number and text, under
   `ErrLogonRejected` as before and with the same error text. A caller can tell
   a wrong password (message 00 152) from a locked user without matching text.
-  Kernel 753 states only the text. A reply that does not decode names the rule
-  it broke and its field tags and lengths, without values.
+  Kernel 753 states only the text. For a reply that does not decode, fields of
+  the error hold the rule it broke and its field tags and lengths, without
+  values.
 
 - `internal/cpic`: a refused logon in code page 1100 may carry `0x0450` (3 bytes)
   after the code page. The reply was dropped as "invalid preamble", and SAP's

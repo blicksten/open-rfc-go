@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -53,9 +54,10 @@ func TestLogonErrorCarriesSAPsMessage(t *testing.T) {
 	}
 }
 
-// refusingGateway accepts one connection and answers the handshake and the
-// logon: SAP refuses it with message 00 152.
-func refusingGateway(t *testing.T) (host string, port int) {
+// logonGateway serves one connection per entry of accepted: it answers the
+// handshake and the logon, which SAP accepts or refuses with message 00 152. An
+// accepted session is closed at its next request.
+func logonGateway(t *testing.T, accepted ...bool) (host string, port int) {
 	t.Helper()
 	must := func(b []byte, err error) []byte {
 		t.Helper()
@@ -82,13 +84,21 @@ func refusingGateway(t *testing.T) (host string, port int) {
 		text(0x0415, "00"), text(0x0416, "E"), text(0x0417, "152"), field(cpic.TagEnd, 0),
 	}, cpic.FieldChainLimits{}))...)
 	refusal = append(refusal, 0xff, 0xff)
-	logon := make([]byte, appc.RecordHeaderLength, appc.RecordHeaderLength+len(refusal))
-	logon[0], logon[1], logon[31] = appc.ProtocolVersion, byte(appc.FuncSapSend), appc.VectorEndOfMessage|0x08
-	copy(logon[40:], header.ConversationID)
-	binary.BigEndian.PutUint16(logon[50:], 34048)
-	binary.BigEndian.PutUint16(logon[58:], uint16(len(refusal)))
-	binary.BigEndian.PutUint16(logon[78:], 7)
-	replies := [][]byte{
+	success := append([]byte{1, 1, 0, 8, 1, 1, 1, 5, 4, 1, 0, 3}, must(cpic.EncodeFieldChain(uint16(cpic.TagStart), []cpic.Field{
+		{Tag: uint16(cpic.TagProtocolVersion), Value: []byte{0, 0, 0x0e, 0x0b}},
+		field(cpic.TagCapabilities, 11), field(cpic.TagLogonStatus, 1), field(cpic.TagSystemCodePage, 8), field(cpic.TagEnd, 0),
+	}, cpic.FieldChainLimits{}))...)
+	success = append(success, 0xff, 0xff)
+	logonReply := func(data []byte) []byte {
+		logon := make([]byte, appc.RecordHeaderLength, appc.RecordHeaderLength+len(data))
+		logon[0], logon[1], logon[31] = appc.ProtocolVersion, byte(appc.FuncSapSend), appc.VectorEndOfMessage|0x08
+		copy(logon[40:], header.ConversationID)
+		binary.BigEndian.PutUint16(logon[50:], 34048)
+		binary.BigEndian.PutUint16(logon[58:], uint16(len(data)))
+		binary.BigEndian.PutUint16(logon[78:], 7)
+		return append(logon, data...)
+	}
+	handshake := [][]byte{
 		must(gateway.EncodeNormalClient(gateway.NormalClientRecord{
 			Address: "127.0.0.1", Service: "srv", CodePage: "4103", GatewayOptionLevel: 15, AppcHeaderVersion: 6,
 			AcceptInfo: gateway.AcceptInfoExtendedInitOptions | gateway.AcceptInfoCodePage | gateway.AcceptInfoErrorInfo,
@@ -96,7 +106,6 @@ func refusingGateway(t *testing.T) (host string, port int) {
 		must(appc.EncodeControlRecord(appc.ControlRecordInput{RecordHeaderInput: header, FunctionCode: appc.FuncInitialize,
 			ExtendedInfo: &appc.ExtendedInfo{ConnectionIndex: 7}})),
 		must(appc.EncodeControlRecord(appc.ControlRecordInput{RecordHeaderInput: header, FunctionCode: appc.FuncAllocate})),
-		append(logon, refusal...),
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -104,13 +113,13 @@ func refusingGateway(t *testing.T) (host string, port int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
+	serve := func(conn net.Conn, accept bool) {
 		defer conn.Close()
-		for _, r := range replies {
+		reply := logonReply(refusal)
+		if accept {
+			reply = logonReply(success)
+		}
+		for _, r := range append(slices.Clone(handshake), reply) {
 			frame, err := ni.EncodeFrame(r)
 			if err != nil {
 				return
@@ -119,7 +128,28 @@ func refusingGateway(t *testing.T) (host string, port int) {
 				return
 			}
 		}
-		_, _ = io.Copy(io.Discard, conn) // until the client hangs up
+		for sent := 0; sent < 2; { // the logon, then the next request
+			var size uint32
+			if binary.Read(conn, binary.BigEndian, &size) != nil {
+				return
+			}
+			record := make([]byte, size)
+			if _, err := io.ReadFull(conn, record); err != nil {
+				return
+			}
+			if record[1] == byte(appc.FuncSapSend) {
+				sent++
+			}
+		}
+	}
+	go func() {
+		for _, accept := range accepted {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			serve(conn, accept)
+		}
 	}()
 	addr := ln.Addr().(*net.TCPAddr)
 	return addr.IP.String(), addr.Port
@@ -127,7 +157,7 @@ func refusingGateway(t *testing.T) (host string, port int) {
 
 // The typed error reaches the caller of Open through the pool.
 func TestOpenReturnsLogonError(t *testing.T) {
-	host, port := refusingGateway(t)
+	host, port := logonGateway(t, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := Open(ctx, Destination{Host: host, Port: port, Service: "sapdp00", Client: "001", User: "TESTER", Password: "secret"})
@@ -137,6 +167,43 @@ func TestOpenReturnsLogonError(t *testing.T) {
 	}
 	if got.MessageClass != "00" || got.MessageType != "E" || got.MessageNumber != "152" {
 		t.Errorf("message = %q %q %q, want 00 E 152", got.MessageClass, got.MessageType, got.MessageNumber)
+	}
+}
+
+// The guard sees every logon: Open's, and the one the pool makes by itself when
+// the session has died. A guard that stops after the refusal keeps the third
+// from being dialled.
+func TestLogonGuardSeesEveryLogon(t *testing.T) {
+	host, port := logonGateway(t, true, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stopped := errors.New("stopped")
+	var results []error
+	refused := false
+	c, err := Open(ctx, Destination{Host: host, Port: port, Service: "sapdp00", Client: "001", User: "TESTER", Password: "secret",
+		LogonGuard: func(logon func() error) error {
+			if refused {
+				return stopped
+			}
+			err := logon()
+			results = append(results, err)
+			refused = errors.Is(err, ErrLogonRejected)
+			return err
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+
+	var refusal *LogonError
+	if _, err := c.Call(ctx, "RFC_PING", nil); !errors.As(err, &refusal) || refusal.MessageNumber != "152" {
+		t.Errorf("call after the session died: %v, want the refused logon", err)
+	}
+	if _, err := c.Call(ctx, "RFC_PING", nil); !errors.Is(err, stopped) || errors.Is(err, ErrTransport) {
+		t.Errorf("call after the refusal: %v, want the guard's error", err)
+	}
+	if len(results) != 2 || results[0] != nil || results[1] == nil {
+		t.Errorf("logons seen by the guard = %v, want one accepted and one refused", results)
 	}
 }
 
