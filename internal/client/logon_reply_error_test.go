@@ -102,6 +102,38 @@ func TestLogonRefusalKeepsMessageIdentity(t *testing.T) {
 	}
 }
 
+// A reply of the ordinary class says which rule it broke, or the status it
+// states.
+func TestLogonReplyWithoutSuccessNamesRuleOrStatus(t *testing.T) {
+	protocol := cpic.Field{Tag: uint16(cpic.TagProtocolVersion), Value: mustHex(t, "00000e0b")}
+	for _, tc := range []struct {
+		name    string
+		fields  []cpic.Field
+		rule    string
+		message string
+	}{
+		{"no status", []cpic.Field{protocol}, "missing-logon-status",
+			"client: cpic session: CPIC logon response is malformed (rule missing-logon-status): initial CPIC logon response lacks a recognized logon status"},
+		{"nonzero status", []cpic.Field{protocol, {Tag: uint16(cpic.TagLogonStatus), Value: []byte{7}}}, "",
+			"client: cpic session: SAP rejected logon with status 7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain, err := cpic.EncodeFieldChain(uint16(cpic.TagStart), append(tc.fields, cpic.Field{Tag: uint16(cpic.TagEnd)}), cpic.FieldChainLimits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = logonWith(t, append(append(mustHex(t, "010100080101010504010003"), chain...), 0xff, 0xff))
+			if err.Error() != tc.message {
+				t.Errorf("Error() = %q, want %q", err, tc.message)
+			}
+			var reply *LogonReplyError
+			if !errors.As(err, &reply) || reply.Rule != tc.rule || (reply.Shape != "") != (tc.rule != "") {
+				t.Errorf("reply = %+v, want rule %q", reply, tc.rule)
+			}
+		})
+	}
+}
+
 // A reply the decoder does not accept says which rule it broke and its shape,
 // but no field value: the reply echoes user, client and host.
 func TestUndecodedLogonReplyNamesRuleAndShape(t *testing.T) {

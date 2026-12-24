@@ -93,8 +93,8 @@ const (
 	tagAbapErrorMessage Tag = 0x0402
 )
 
-// initialCpicUnresolved0450 is the six-byte successful-logon control observed
-// on S/4HANA 2023.
+// initialCpicUnresolved0450 is a control of six bytes in a successful logon,
+// observed on S/4HANA 2023, and of three in a code page 1100 refusal.
 const initialCpicUnresolved0450 = 0x0450
 
 // Field is a CPIC field: an encode input and a decoded field share this shape.
@@ -189,7 +189,7 @@ const maxShapeFields = 64
 
 // LogonResponseShape describes an initial-logon reply without its values, for a
 // reply that did not decode: the prefix, then the tag and byte length of each
-// field as far as the chain decodes, at most maxShapeFields of them. The prefix
+// field if the chain decodes, at most maxShapeFields of them. The prefix
 // is shown only when it starts as every known one does, so that it is protocol
 // and not text. The only value shown is a code page of four digits, because the
 // grammar depends on it.

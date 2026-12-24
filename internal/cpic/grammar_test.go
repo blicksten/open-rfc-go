@@ -9,6 +9,7 @@
 package cpic
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -441,7 +442,7 @@ func TestLogonResponseShapeShowsNoValues(t *testing.T) {
 	if strings.Contains(got, "SENTINEL") {
 		t.Errorf("shape shows a value: %q", got)
 	}
-	if !strings.HasSuffix(got, " 0xffff/0 +2") || !strings.HasSuffix(LogonResponseShape(append(clone2(refusal), 1, 2, 3)), " 0xffff/0 +5") {
+	if !strings.HasSuffix(got, " 0xffff/0 +2") || !strings.HasSuffix(LogonResponseShape(append(bytes.Clone(refusal), 1, 2, 3)), " 0xffff/0 +5") {
 		t.Errorf("shape does not count the bytes after the chain: %q", got)
 	}
 	for name, c := range map[string]struct {
@@ -466,7 +467,3 @@ func TestLogonResponseShapeShowsNoValues(t *testing.T) {
 		t.Errorf("shape of 1001 fields has %d bytes: %q", len(got), got)
 	}
 }
-
-func clone2(b []byte) []byte { return append([]byte(nil), b...) }
-
-var _ = strings.Contains

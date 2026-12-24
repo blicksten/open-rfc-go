@@ -22,7 +22,8 @@ var (
 	ErrClosed = errors.New("rfc: closed")
 	// ErrNotAuthenticated reports a call before a successful logon.
 	ErrNotAuthenticated = errors.New("rfc: not authenticated")
-	// ErrLogonRejected reports that the system refused the logon credentials.
+	// ErrLogonRejected reports a logon that did not succeed. When SAP answered
+	// it, the error is a *LogonError that says what is known of the reason.
 	ErrLogonRejected = errors.New("rfc: logon rejected")
 	// ErrProtocol reports a malformed or unexpected server exchange.
 	ErrProtocol = errors.New("rfc: protocol error")
